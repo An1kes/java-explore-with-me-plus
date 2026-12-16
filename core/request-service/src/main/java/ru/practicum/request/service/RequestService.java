@@ -6,6 +6,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.practicum.request.client.MainServiceClient;
 import ru.practicum.request.client.dto.EventDto;
+import ru.practicum.request.dto.EventRequestStatusUpdateRequest;
+import ru.practicum.request.dto.EventRequestStatusUpdateResult;
 import ru.practicum.request.dto.EventRequestsCount;
 import ru.practicum.request.dto.ParticipationRequestDto;
 import ru.practicum.request.exception.BadRequestException;
@@ -15,6 +17,8 @@ import ru.practicum.request.mapper.RequestMapper;
 import ru.practicum.request.model.ParticipationRequest;
 import ru.practicum.request.model.RequestStatus;
 import ru.practicum.request.repository.ParticipationRequestRepository;
+import ru.practicum.stats.client.CollectorClient;
+import ru.practicum.stats.collector.ActionTypeProto;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -30,6 +34,7 @@ public class RequestService {
 
     private final ParticipationRequestRepository requestRepository;
     private final MainServiceClient mainServiceClient;
+    private final CollectorClient collectorClient;
 
     public List<ParticipationRequestDto> getUserRequests(Long userId) {
         log.info("Getting requests for user with id: {}", userId);
@@ -77,6 +82,8 @@ public class RequestService {
         }
 
         ParticipationRequest saved = requestRepository.save(request);
+        collectorClient.sendUserAction(userId, eventId, ActionTypeProto.ACTION_REGISTER);
+
         log.info("Participation request created with id: {}", saved.getId());
         return RequestMapper.toDto(saved);
     }
@@ -99,7 +106,6 @@ public class RequestService {
         return RequestMapper.toDto(canceled);
     }
 
-    // Внутренний метод решения N+1 для сервиса событий:
     public Map<Long, Long> getConfirmedRequestsCounts(List<Long> eventIds) {
         if (eventIds == null || eventIds.isEmpty()) {
             return Map.of();
@@ -129,8 +135,8 @@ public class RequestService {
     }
 
     @Transactional
-    public ru.practicum.request.dto.EventRequestStatusUpdateResult changeRequestStatus(
-            Long eventId, ru.practicum.request.dto.EventRequestStatusUpdateRequest updateRequest, int participantLimit) {
+    public EventRequestStatusUpdateResult changeRequestStatus(
+            Long eventId, EventRequestStatusUpdateRequest updateRequest, int participantLimit) {
 
         long confirmedCount = requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);
         if (participantLimit != 0 && confirmedCount >= participantLimit) {
@@ -164,7 +170,6 @@ public class RequestService {
         }
 
         requestRepository.saveAll(requests);
-        return new ru.practicum.request.dto.EventRequestStatusUpdateResult(confirmed, rejected);
+        return new EventRequestStatusUpdateResult(confirmed, rejected);
     }
-
 }

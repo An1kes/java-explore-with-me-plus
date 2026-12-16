@@ -16,7 +16,6 @@ import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.BadRequestException;
 import ru.practicum.gateway.exception.ConflictException;
 import ru.practicum.gateway.exception.NotFoundException;
-import ru.practicum.gateway.rating.service.EventRatingService;
 import ru.practicum.gateway.request.dto.ParticipationRequestDto;
 import ru.practicum.gateway.user.model.User;
 
@@ -35,7 +34,7 @@ public class PrivateEventService {
     private final ru.practicum.gateway.client.UserClient userClient;
     private final ru.practicum.gateway.client.RequestClient requestClient;
     private final CategoryRepository categoryRepository;
-    private final EventRatingService ratingService;
+    private final PublicEventService publicEventService;
 
     /**
      * Получение событий, добавленных текущим пользователем
@@ -48,13 +47,13 @@ public class PrivateEventService {
         Pageable pageable = PageRequest.of(from / size, size);
         List<Event> events = eventRepository.findAllByInitiatorId(userId, pageable);
         Map<Long, Long> confirmedRequests = getConfirmedRequests(events);
-        Map<Long, Long> ratings = ratingService.getRatings(events);
+        Map<Long, Double> ratings = publicEventService.loadRatings(events);
 
         return events.stream()
                 .map(event -> {
                     EventShortDto dto = EventMapper.toEventShortDto(event);
                     dto.setConfirmedRequests(confirmedRequests.getOrDefault(event.getId(), 0L));
-                    dto.setRating(ratings.getOrDefault(event.getId(), 0L));
+                    dto.setRating(ratings.getOrDefault(event.getId(), 0.0));
                     return dto;
                 })
                 .collect(Collectors.toList());
@@ -96,7 +95,7 @@ public class PrivateEventService {
         long confirmedRequests = requestClient.getConfirmedRequestsCount(eventId);
         EventFullDto dto = EventMapper.toEventFullDto(event);
         dto.setConfirmedRequests(confirmedRequests);
-        dto.setRating(ratingService.getRating(eventId));
+        dto.setRating(publicEventService.loadRatings(List.of(event)).getOrDefault(eventId, 0.0));
 
         return dto;
     }
@@ -153,7 +152,7 @@ public class PrivateEventService {
         long confirmedRequests = requestClient.getConfirmedRequestsCount(eventId);
         EventFullDto dto = EventMapper.toEventFullDto(updated);
         dto.setConfirmedRequests(confirmedRequests);
-        dto.setRating(ratingService.getRating(eventId));
+        dto.setRating(publicEventService.loadRatings(List.of(event)).getOrDefault(eventId, 0.0));
 
         return dto;
     }

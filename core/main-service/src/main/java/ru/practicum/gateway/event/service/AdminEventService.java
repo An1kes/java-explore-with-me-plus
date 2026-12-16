@@ -18,7 +18,6 @@ import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.BadRequestException;
 import ru.practicum.gateway.exception.ConflictException;
 import ru.practicum.gateway.exception.NotFoundException;
-import ru.practicum.gateway.rating.service.EventRatingService;
 import ru.practicum.gateway.util.OffsetPageRequest;
 
 import java.time.LocalDateTime;
@@ -36,7 +35,7 @@ public class AdminEventService {
     private final EventRepository eventRepository;
     private final CategoryRepository categoryRepository;
     private final RequestClient requestClient;
-    private final EventRatingService ratingService;
+    private final PublicEventService publicEventService;
 
     public List<EventFullDto> getEvents(List<Long> users,
                                         List<String> states,
@@ -132,7 +131,7 @@ public class AdminEventService {
             // Отказоустойчивость: если request-service временно недоступен
         }
         dto.setConfirmedRequests(confirmed);
-        dto.setRating(ratingService.getRating(event.getId()));
+        dto.setRating(publicEventService.loadRatings(List.of(event)).getOrDefault(event.getId(), 0.0));
         return dto;
     }
 

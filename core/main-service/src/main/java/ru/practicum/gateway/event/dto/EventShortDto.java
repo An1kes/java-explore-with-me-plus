@@ -24,6 +24,5 @@ public class EventShortDto {
     private Boolean paid;
     private String title;
     private Long confirmedRequests;
-    private Long views;
-    private Long rating;
+    private Double rating;
 }

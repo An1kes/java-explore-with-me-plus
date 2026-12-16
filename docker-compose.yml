@@ -14,6 +14,57 @@ services:
       timeout: 5s
       retries: 10
 
+  request-db:
+    image: postgres:16.1
+    container_name: request-db
+    environment:
+      POSTGRES_DB: request
+      POSTGRES_USER: request
+      POSTGRES_PASSWORD: request
+    ports:
+      - "6543:5432"
+    volumes:
+      - request-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U request -d request" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  user-db:
+    image: postgres:16.1
+    container_name: user-db
+    environment:
+      POSTGRES_DB: user
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: user
+    ports:
+      - "6544:5432"
+    volumes:
+      - user-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U user -d user" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rating-db:
+    image: postgres:16.1
+    container_name: rating-db
+    environment:
+      POSTGRES_DB: rating
+      POSTGRES_USER: rating
+      POSTGRES_PASSWORD: rating
+    ports:
+      - "6545:5432"
+    volumes:
+      - rating-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U rating -d rating" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   stats-server:
     build:
       context: stats/stats-server
@@ -81,3 +132,6 @@ services:
 
 volumes:
   ewm-db-data:
+  request-db-data:
+  user-db-data:
+  rating-db-data:

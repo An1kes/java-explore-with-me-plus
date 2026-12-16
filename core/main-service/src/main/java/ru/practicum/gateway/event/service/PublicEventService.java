@@ -45,7 +45,7 @@ public class PublicEventService {
     private static final String PUBLIC_APP = "ewm-main-service";
 
     private final EventRepository eventRepository;
-    private final ParticipationRequestRepository requestRepository;
+    private final ru.practicum.gateway.client.RequestClient requestClient;
     private final StatsClient statsClient;
     private final EventRatingService ratingService;
 
@@ -166,7 +166,11 @@ public class PublicEventService {
     }
 
     private long confirmedRequests(long eventId) {
-        return requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);
+        try {
+            return requestClient.getConfirmedRequestsCount(eventId);
+        } catch (Exception e) {
+            return 0L;
+        }
     }
 
     private Map<Long, Long> loadViewsSafely(List<Event> events) {

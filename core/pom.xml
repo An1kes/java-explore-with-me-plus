@@ -15,5 +15,8 @@
 
     <modules>
         <module>main-service</module>
+        <module>request-service</module>
+        <module>user-service</module>
+        <module>rating-service</module>
     </modules>
 </project>

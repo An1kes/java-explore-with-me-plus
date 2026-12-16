@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.practicum.gateway.category.model.Category;
 import ru.practicum.gateway.category.repository.CategoryRepository;
+import ru.practicum.gateway.client.RequestClient;
 import ru.practicum.gateway.event.dto.EventFullDto;
 import ru.practicum.gateway.event.dto.UpdateEventAdminRequest;
 import ru.practicum.gateway.event.mapper.EventMapper;
@@ -17,8 +18,6 @@ import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.BadRequestException;
 import ru.practicum.gateway.exception.ConflictException;
 import ru.practicum.gateway.exception.NotFoundException;
-import ru.practicum.gateway.request.model.RequestStatus;
-import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
 import ru.practicum.gateway.rating.service.EventRatingService;
 import ru.practicum.gateway.util.OffsetPageRequest;
 
@@ -36,7 +35,7 @@ public class AdminEventService {
 
     private final EventRepository eventRepository;
     private final CategoryRepository categoryRepository;
-    private final ParticipationRequestRepository requestRepository;
+    private final RequestClient requestClient;
     private final EventRatingService ratingService;
 
     public List<EventFullDto> getEvents(List<Long> users,
@@ -91,8 +90,8 @@ public class AdminEventService {
         Category category = request.getCategory() == null
                 ? null
                 : categoryRepository.findById(request.getCategory())
-                        .orElseThrow(() -> new NotFoundException(
-                                "Category with id=" + request.getCategory() + " was not found"));
+                .orElseThrow(() -> new NotFoundException(
+                        "Category with id=" + request.getCategory() + " was not found"));
 
         EventMapper.updateEventFromAdminRequest(event, request, category);
         LocalDateTime now = LocalDateTime.now();
@@ -126,8 +125,13 @@ public class AdminEventService {
 
     private EventFullDto toFullDto(Event event) {
         EventFullDto dto = EventMapper.toEventFullDto(event);
-        dto.setConfirmedRequests(requestRepository.countByEventIdAndStatus(
-                event.getId(), RequestStatus.CONFIRMED));
+        long confirmed = 0L;
+        try {
+            confirmed = requestClient.getConfirmedRequestsCount(event.getId());
+        } catch (Exception e) {
+            // Отказоустойчивость: если request-service временно недоступен
+        }
+        dto.setConfirmedRequests(confirmed);
         dto.setRating(ratingService.getRating(event.getId()));
         return dto;
     }

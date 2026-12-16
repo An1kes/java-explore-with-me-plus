@@ -16,19 +16,11 @@ import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.BadRequestException;
 import ru.practicum.gateway.exception.ConflictException;
 import ru.practicum.gateway.exception.NotFoundException;
-import ru.practicum.gateway.request.dto.EventRequestStatusUpdateResult;
-import ru.practicum.gateway.request.dto.ParticipationRequestDto;
-import ru.practicum.gateway.request.mapper.RequestMapper;
-import ru.practicum.gateway.request.model.ParticipationRequest;
-import ru.practicum.gateway.request.model.RequestStatus;
-import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
-import ru.practicum.gateway.request.repository.EventRequestsCount;
 import ru.practicum.gateway.rating.service.EventRatingService;
+import ru.practicum.gateway.request.dto.ParticipationRequestDto;
 import ru.practicum.gateway.user.model.User;
-import ru.practicum.gateway.user.repository.UserRepository;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -40,9 +32,9 @@ import java.util.stream.Collectors;
 public class PrivateEventService {
 
     private final EventRepository eventRepository;
-    private final UserRepository userRepository;
+    private final ru.practicum.gateway.client.UserClient userClient;
+    private final ru.practicum.gateway.client.RequestClient requestClient;
     private final CategoryRepository categoryRepository;
-    private final ParticipationRequestRepository requestRepository;
     private final EventRatingService ratingService;
 
     /**
@@ -101,7 +93,7 @@ public class PrivateEventService {
         Event event = eventRepository.findByIdAndInitiatorId(eventId, userId)
                 .orElseThrow(() -> new NotFoundException("Event with id " + eventId + " not found"));
 
-        long confirmedRequests = requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);
+        long confirmedRequests = requestClient.getConfirmedRequestsCount(eventId);
         EventFullDto dto = EventMapper.toEventFullDto(event);
         dto.setConfirmedRequests(confirmedRequests);
         dto.setRating(ratingService.getRating(eventId));
@@ -158,7 +150,7 @@ public class PrivateEventService {
         Event updated = eventRepository.save(event);
         log.info("Event {} updated", eventId);
 
-        long confirmedRequests = requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);
+        long confirmedRequests = requestClient.getConfirmedRequestsCount(eventId);
         EventFullDto dto = EventMapper.toEventFullDto(updated);
         dto.setConfirmedRequests(confirmedRequests);
         dto.setRating(ratingService.getRating(eventId));
@@ -170,18 +162,11 @@ public class PrivateEventService {
      * Получение информации о запросах на участие в событии
      */
     public List<ParticipationRequestDto> getEventParticipants(Long userId, Long eventId) {
-        log.info("Getting participants for event {} by user {}", eventId, userId);
-
         checkUserExists(userId);
-
-        Event event = eventRepository.findByIdAndInitiatorId(eventId, userId)
+        eventRepository.findByIdAndInitiatorId(eventId, userId)
                 .orElseThrow(() -> new NotFoundException("Event with id " + eventId + " not found"));
 
-        List<ParticipationRequest> requests = requestRepository.findAllByEventId(eventId);
-
-        return requests.stream()
-                .map(RequestMapper::toParticipationRequestDto)
-                .collect(Collectors.toList());
+        return requestClient.getEventParticipants(eventId);
     }
 
     /**
@@ -190,11 +175,7 @@ public class PrivateEventService {
     @Transactional
     public EventRequestStatusUpdateResult changeRequestStatus(
             Long userId, Long eventId, EventRequestStatusUpdateRequest request) {
-
-        log.info("Changing request status for event {} by user {}", eventId, userId);
-
         checkUserExists(userId);
-
         Event event = eventRepository.findByIdAndInitiatorId(eventId, userId)
                 .orElseThrow(() -> new NotFoundException("Event with id " + eventId + " not found"));
 
@@ -202,55 +183,14 @@ public class PrivateEventService {
             throw new BadRequestException("Request moderation is disabled for this event");
         }
 
-        long confirmedCount = requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);
-        if (event.getParticipantLimit() != 0 && confirmedCount >= event.getParticipantLimit()) {
-            throw new ConflictException("Participant limit has been reached");
-        }
-
-        List<ParticipationRequest> requests = requestRepository.findAllById(request.getRequestIds());
-        List<ParticipationRequest> confirmedRequests = new ArrayList<>();
-        List<ParticipationRequest> rejectedRequests = new ArrayList<>();
-
-        for (ParticipationRequest participationRequest : requests) {
-            if (participationRequest.getStatus() != RequestStatus.PENDING) {
-                throw new ConflictException("Request must have status PENDING");
-            }
-
-            if (request.getStatus().equals("CONFIRMED")) {
-                if (event.getParticipantLimit() != 0 &&
-                        confirmedCount >= event.getParticipantLimit()) {
-                    participationRequest.setStatus(RequestStatus.REJECTED);
-                    rejectedRequests.add(participationRequest);
-                } else {
-                    participationRequest.setStatus(RequestStatus.CONFIRMED);
-                    confirmedRequests.add(participationRequest);
-                    confirmedCount++;
-                }
-            } else if (request.getStatus().equals("REJECTED")) {
-                participationRequest.setStatus(RequestStatus.REJECTED);
-                rejectedRequests.add(participationRequest);
-            } else {
-                throw new BadRequestException("Unknown status: " + request.getStatus());
-            }
-        }
-
-        requestRepository.saveAll(requests);
-
-        EventRequestStatusUpdateResult result = new EventRequestStatusUpdateResult();
-        result.setConfirmedRequests(confirmedRequests.stream()
-                .map(RequestMapper::toParticipationRequestDto)
-                .collect(Collectors.toList()));
-        result.setRejectedRequests(rejectedRequests.stream()
-                .map(RequestMapper::toParticipationRequestDto)
-                .collect(Collectors.toList()));
-
-        log.info("Request status changed for event {}", eventId);
-        return result;
+        return requestClient.changeRequestStatus(eventId, request, event.getParticipantLimit());
     }
 
     private User checkUserExists(Long userId) {
-        return userRepository.findById(userId)
-                .orElseThrow(() -> new NotFoundException("User with id " + userId + " not found"));
+        if (!userClient.checkUserExists(userId)) {
+            throw new NotFoundException("User with id " + userId + " not found");
+        }
+        return User.builder().id(userId).build();
     }
 
     private Category checkCategoryExists(Long categoryId) {
@@ -259,19 +199,14 @@ public class PrivateEventService {
     }
 
     private Map<Long, Long> getConfirmedRequests(List<Event> events) {
-        if (events.isEmpty()) {
+        if (events == null || events.isEmpty()) {
             return Map.of();
         }
-
-        List<Long> eventIds = events.stream()
-                .map(Event::getId)
-                .toList();
-
-        return requestRepository.countByEventIdsAndStatus(eventIds, RequestStatus.CONFIRMED)
-                .stream()
-                .collect(Collectors.toMap(
-                        EventRequestsCount::getEventId,
-                        EventRequestsCount::getConfirmedRequests
-                ));
+        List<Long> eventIds = events.stream().map(Event::getId).toList();
+        try {
+            return requestClient.getConfirmedRequestsCounts(eventIds);
+        } catch (Exception e) {
+            return Map.of();
+        }
     }
 }

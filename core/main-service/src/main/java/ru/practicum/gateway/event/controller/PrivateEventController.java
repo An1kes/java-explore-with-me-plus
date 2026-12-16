@@ -9,7 +9,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import ru.practicum.gateway.event.dto.*;
 import ru.practicum.gateway.event.service.PrivateEventService;
-import ru.practicum.gateway.request.dto.EventRequestStatusUpdateResult;
+import ru.practicum.gateway.event.dto.EventRequestStatusUpdateResult;
 import ru.practicum.gateway.request.dto.ParticipationRequestDto;
 
 import java.util.List;

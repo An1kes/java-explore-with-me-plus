@@ -22,6 +22,7 @@ public class InternalRequestController {
     public long getConfirmedRequestsCount(@RequestParam Long eventId) {
         return requestService.getConfirmedRequestsCount(eventId);
     }
+
     @GetMapping("/event/{eventId}/participants")
     public List<ru.practicum.request.dto.ParticipationRequestDto> getEventParticipants(@PathVariable Long eventId) {
         return requestService.getEventParticipants(eventId);

@@ -6,7 +6,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.client.RestClientException;
+import ru.practicum.gateway.client.RequestClient;
 import ru.practicum.gateway.event.dto.EventFullDto;
 import ru.practicum.gateway.event.dto.EventShortDto;
 import ru.practicum.gateway.event.mapper.EventMapper;
@@ -15,12 +15,13 @@ import ru.practicum.gateway.event.model.EventState;
 import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.BadRequestException;
 import ru.practicum.gateway.exception.NotFoundException;
+import ru.practicum.gateway.request.dto.ParticipationRequestDto;
 import ru.practicum.gateway.request.model.RequestStatus;
-import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
-import ru.practicum.gateway.rating.service.EventRatingService;
 import ru.practicum.gateway.util.OffsetPageRequest;
-import ru.practicum.stats.client.StatsClient;
-import ru.practicum.stats.dto.ViewStats;
+import ru.practicum.stats.client.AnalyzerClient;
+import ru.practicum.stats.client.CollectorClient;
+import ru.practicum.stats.collector.ActionTypeProto;
+import ru.practicum.stats.dashboard.RecommendedEventProto;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -28,10 +29,12 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -40,18 +43,16 @@ import java.util.Map;
 public class PublicEventService {
     private static final DateTimeFormatter FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final LocalDateTime STATS_BEGIN =
-            LocalDateTime.of(2000, 1, 1, 0, 0);
-    private static final String PUBLIC_APP = "ewm-main-service";
 
     private final EventRepository eventRepository;
-    private final ru.practicum.gateway.client.RequestClient requestClient;
-    private final StatsClient statsClient;
-    private final EventRatingService ratingService;
+    private final RequestClient requestClient;
+    private final AnalyzerClient analyzerClient;
+    private final CollectorClient collectorClient;
 
     public enum EventSort {
         EVENT_DATE,
-        VIEWS
+        VIEWS,
+        RATING
     }
 
     public List<EventShortDto> getEvents(
@@ -113,56 +114,142 @@ public class PublicEventService {
                 pageable
         );
 
-        Map<Long, Long> views = loadViewsSafely(events);
-        if (eventSort == EventSort.VIEWS) {
+        Map<Long, Double> ratings = loadRatings(events);
+        if (eventSort == EventSort.VIEWS || eventSort == EventSort.RATING) {
             events = events.stream()
                     .sorted(Comparator
-                            .<Event>comparingLong(event -> views.getOrDefault(event.getId(), 0L))
+                            .<Event>comparingDouble(event -> ratings.getOrDefault(event.getId(), 0.0))
                             .reversed()
                             .thenComparing(Event::getId))
                     .toList();
             events = page(events, from, size);
         }
 
-        Map<Long, Long> ratings = ratingService.getRatings(events);
+        Map<Long, Long> confirmed = loadConfirmedRequests(events);
         return events.stream()
-                .map(event -> toShortDto(event, views.getOrDefault(event.getId(), 0L),
-                        ratings.getOrDefault(event.getId(), 0L)))
+                .map(event -> toShortDto(
+                        event,
+                        confirmed.getOrDefault(event.getId(), 0L),
+                        ratings.getOrDefault(event.getId(), 0.0)))
                 .toList();
     }
 
     public EventFullDto getEvent(long eventId) {
         Event event = eventRepository.findByIdAndState(eventId, EventState.PUBLISHED)
-                .orElseThrow(() -> new NotFoundException(
-                        "Event id=" + eventId + " was not found"));
+                .orElseThrow(() -> new NotFoundException("Event id=" + eventId + " was not found"));
 
-        long views = loadViewsSafely(List.of(event)).getOrDefault(eventId, 0L);
-        return toFullDto(event, views, ratingService.getRating(eventId));
+        double rating = loadRatings(List.of(event)).getOrDefault(eventId, 0.0);
+        return toFullDto(event, confirmedRequests(eventId), rating);
     }
 
-    public List<EventShortDto> toShortDtos(List<Event> events) {
-        Map<Long, Long> views = loadViewsSafely(events);
-        Map<Long, Long> ratings = ratingService.getRatings(events);
-        return events.stream()
-                .map(event -> toShortDto(event, views.getOrDefault(event.getId(), 0L),
-                        ratings.getOrDefault(event.getId(), 0L)))
+    public List<EventShortDto> getRecommendations(long userId, int maxResults) {
+        List<RecommendedEventProto> recommendations = analyzerClient
+                .getRecommendationsForUser(userId, maxResults)
+                .toList();
+
+        if (recommendations.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> recommendedIds = recommendations.stream()
+                .map(RecommendedEventProto::getEventId)
+                .toList();
+
+        Map<Long, Event> eventsById = eventRepository.findAllById(recommendedIds).stream()
+                .collect(Collectors.toMap(Event::getId, Function.identity()));
+
+        List<Event> orderedEvents = recommendedIds.stream()
+                .map(eventsById::get)
+                .filter(Objects::nonNull)
+                .toList();
+
+        Map<Long, Double> ratings = loadRatings(orderedEvents);
+        Map<Long, Long> confirmed = loadConfirmedRequests(orderedEvents);
+
+        return orderedEvents.stream()
+                .map(event -> toShortDto(
+                        event,
+                        confirmed.getOrDefault(event.getId(), 0L),
+                        ratings.getOrDefault(event.getId(), 0.0)))
                 .toList();
     }
 
-    private EventShortDto toShortDto(Event event, long views, long rating) {
+    public void likeEvent(long userId, long eventId) {
+        eventRepository.findByIdAndState(eventId, EventState.PUBLISHED)
+                .orElseThrow(() -> new NotFoundException("Event id=" + eventId + " was not found"));
+
+        boolean visited;
+        try {
+            List<ParticipationRequestDto> participants = requestClient.getEventParticipants(eventId);
+            visited = participants.stream()
+                    .anyMatch(r -> Long.valueOf(userId).equals(r.getRequester())
+                            && r.getStatus() == RequestStatus.CONFIRMED);
+        } catch (Exception e) {
+            log.warn("Не удалось проверить участие userId={} в eventId={}", userId, eventId, e);
+            visited = false;
+        }
+
+        if (!visited) {
+            throw new BadRequestException(
+                    "Пользователь id=" + userId + " может лайкать только посещённые им мероприятия");
+        }
+
+        collectorClient.sendUserAction(userId, eventId, ActionTypeProto.ACTION_LIKE);
+    }
+
+    public List<EventShortDto> toShortDtos(List<Event> events) {
+        Map<Long, Double> ratings = loadRatings(events);
+        Map<Long, Long> confirmed = loadConfirmedRequests(events);
+        return events.stream()
+                .map(event -> toShortDto(
+                        event,
+                        confirmed.getOrDefault(event.getId(), 0L),
+                        ratings.getOrDefault(event.getId(), 0.0)))
+                .toList();
+    }
+
+    public Map<Long, Double> loadRatings(List<Event> events) {
+        if (events == null || events.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> eventIds = events.stream().map(Event::getId).toList();
+        try {
+            return analyzerClient.getInteractionsCount(eventIds)
+                    .collect(Collectors.toMap(
+                            RecommendedEventProto::getEventId,
+                            RecommendedEventProto::getScore,
+                            Double::sum
+                    ));
+        } catch (Exception e) {
+            log.warn("Analyzer is unavailable", e);
+            return Map.of();
+        }
+    }
+
+    private EventShortDto toShortDto(Event event, long confirmedRequests, double rating) {
         EventShortDto dto = EventMapper.toEventShortDto(event);
-        dto.setConfirmedRequests(confirmedRequests(event.getId()));
-        dto.setViews(views);
+        dto.setConfirmedRequests(confirmedRequests);
         dto.setRating(rating);
         return dto;
     }
 
-    private EventFullDto toFullDto(Event event, long views, long rating) {
+    private EventFullDto toFullDto(Event event, long confirmedRequests, double rating) {
         EventFullDto dto = EventMapper.toEventFullDto(event);
-        dto.setConfirmedRequests(confirmedRequests(event.getId()));
-        dto.setViews(views);
+        dto.setConfirmedRequests(confirmedRequests);
         dto.setRating(rating);
         return dto;
+    }
+
+    private Map<Long, Long> loadConfirmedRequests(List<Event> events) {
+        if (events == null || events.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> eventIds = events.stream().map(Event::getId).toList();
+        try {
+            return requestClient.getConfirmedRequestsCounts(eventIds);
+        } catch (Exception e) {
+            return Map.of();
+        }
     }
 
     private long confirmedRequests(long eventId) {
@@ -173,54 +260,10 @@ public class PublicEventService {
         }
     }
 
-    private Map<Long, Long> loadViewsSafely(List<Event> events) {
-        try {
-            return loadViews(events);
-        } catch (RestClientException exception) {
-            log.warn("Stats-server is unavailable", exception);
-            return Map.of();
-        }
-    }
-
-    private Map<Long, Long> loadViews(List<Event> events) {
-        if (events.isEmpty()) {
-            return Map.of();
-        }
-
-        List<String> uris = events.stream()
-                .map(event -> "/events/" + event.getId())
-                .toList();
-        List<ViewStats> stats = statsClient.getStats(
-                STATS_BEGIN,
-                LocalDateTime.now().plusSeconds(1),
-                uris,
-                true
-        );
-
-        Map<Long, Long> result = new HashMap<>();
-        for (ViewStats stat : stats) {
-            if (!PUBLIC_APP.equals(stat.getApp())) {
-                continue;
-            }
-
-            String prefix = "/events/";
-            if (stat.getUri() != null && stat.getUri().startsWith(prefix)) {
-                try {
-                    long eventId = Long.parseLong(stat.getUri().substring(prefix.length()));
-                    result.put(eventId, stat.getHits());
-                } catch (NumberFormatException ignored) {
-                    // Statistics for unrelated URIs are ignored.
-                }
-            }
-        }
-        return result;
-    }
-
     private LocalDateTime parseDate(String value, boolean endOfDay) {
         if (value == null) {
             return null;
         }
-
         try {
             return LocalDateTime.parse(value, FORMATTER);
         } catch (DateTimeParseException exception) {
